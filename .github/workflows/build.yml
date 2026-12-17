@@ -1,9 +1,10 @@
 
-name: ONE OS v0.6 Build
+name: ONE OS v0.6 - Full Build
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -11,57 +12,147 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build ONE OS ARM64
+    runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld make zip unzip file
+          sudo apt-get install -y \
+            clang \
+            lld \
+            llvm \
+            make \
+            zip \
+            unzip \
+            file \
+            e2fsprogs \
+            dosfstools \
+            qemu-system-arm
 
-      - name: Extract ZIP archives
+      - name: Show source files
+        run: |
+          echo "ONE OS source tree:"
+          find . -maxdepth 3 -type f \
+            ! -path "./.git/*" | sort
+
+      - name: Extract source archives
         run: |
           mkdir -p extracted
-          find . -maxdepth 2 -name "*.zip" -print
 
-          for archive in $(find . -maxdepth 2 -name "*.zip"); do
+          while IFS= read -r -d '' archive; do
+            echo "Extracting: $archive"
             unzip -o "$archive" -d extracted
-          done
+          done < <(
+            find . -maxdepth 2 -type f \
+              -name "*.zip" \
+              ! -path "./release/*" \
+              -print0
+          )
+
+      - name: Check Makefile
+        run: |
+          if [ ! -f Makefile ]; then
+            echo "ERROR: Makefile not found!"
+            exit 1
+          fi
+
+      - name: Clean previous build
+        run: |
+          if make -q clean >/dev/null 2>&1; then
+            make clean
+          else
+            echo "No clean target; removing build directory."
+            rm -rf build
+          fi
 
       - name: Build ARM64
         run: |
-          make clean
           make
 
-      - name: Check ELF
-        run: |
-          file build/oneos.elf
-          readelf -h build/oneos.elf
-
-      - name: Prepare release
+      - name: Find kernel ELF
         run: |
           mkdir -p release/ONE-OS
-          cp build/oneos.elf release/ONE-OS/
-          cp README.md release/ONE-OS/
-          cp -r docs release/ONE-OS/
 
-      - name: Create ZIP
+          ELF="$(find . -maxdepth 4 -type f \
+            -name 'oneos.elf' \
+            ! -path './release/*' \
+            | head -n 1)"
+
+          if [ -z "$ELF" ]; then
+            echo "ERROR: oneos.elf was not generated."
+            exit 1
+          fi
+
+          cp "$ELF" release/ONE-OS/oneos.elf
+          file release/ONE-OS/oneos.elf
+
+      - name: Create system image
+        run: |
+          mkdir -p system-root
+
+          cp release/ONE-OS/oneos.elf system-root/
+
+          if [ -d apps ]; then
+            cp -r apps system-root/
+          fi
+
+          if [ -d docs ]; then
+            cp -r docs system-root/
+          fi
+
+          if [ -f README.md ]; then
+            cp README.md system-root/
+          fi
+
+          truncate -s 64M release/ONE-OS/system.img
+
+          mkfs.ext4 -F \
+            -d system-root \
+            release/ONE-OS/system.img
+
+          file release/ONE-OS/system.img
+
+      - name: Add documentation
+        run: |
+          mkdir -p release/ONE-OS/docs
+
+          if [ -d docs ]; then
+            cp -r docs/. release/ONE-OS/docs/
+          fi
+
+          cp README.md release/ONE-OS/README.md
+
+      - name: Create final ZIP
         run: |
           cd release
           zip -r ONE-OS-v0.6-ARM64.zip ONE-OS
 
-      - name: Upload ELF
-        uses: actions/upload-artifact@v4
-        with:
-          name: ONE-OS-v0.6-ELF
-          path: build/oneos.elf
+          echo "Release contents:"
+          unzip -l ONE-OS-v0.6-ARM64.zip
 
-      - name: Upload ZIP
+      - name: Upload ARM64 ELF
         uses: actions/upload-artifact@v4
         with:
-          name: ONE-OS-v0.6-ZIP
+          name: ONE-OS-v0.6-ARM64-ELF
+          path: release/ONE-OS/oneos.elf
+          if-no-files-found: error
+
+      - name: Upload system.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-OS-v0.6-SYSTEM-IMG
+          path: release/ONE-OS/system.img
+          if-no-files-found: error
+
+      - name: Upload complete ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-OS-v0.6-FULL-ZIP
           path: release/ONE-OS-v0.6-ARM64.zip
+          if-no-files-found: error
           
