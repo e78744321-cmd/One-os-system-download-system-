@@ -1,5 +1,5 @@
 
-name: ONE OS v0.6 - Full Build
+name: ONE OS v0.6 Full Build
 
 on:
   push:
@@ -12,11 +12,11 @@ permissions:
 
 jobs:
   build:
-    name: Build ONE OS ARM64
+    name: Build ONE OS
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install dependencies
@@ -32,127 +32,179 @@ jobs:
             file \
             e2fsprogs \
             dosfstools \
-            qemu-system-arm
+            findutils
 
-      - name: Show source files
+      - name: Show repository structure
         run: |
-          echo "ONE OS source tree:"
-          find . -maxdepth 3 -type f \
-            ! -path "./.git/*" | sort
+          echo "Repository:"
+          pwd
+          find . -maxdepth 5 -type f \
+            ! -path "./.git/*" | sort | head -500
 
-      - name: Extract source archives
+      - name: Extract source ZIP archives
         run: |
           mkdir -p extracted
 
           while IFS= read -r -d '' archive; do
-            echo "Extracting: $archive"
+            echo "Extracting $archive"
             unzip -o "$archive" -d extracted
           done < <(
-            find . -maxdepth 2 -type f \
+            find . -maxdepth 3 -type f \
               -name "*.zip" \
               ! -path "./release/*" \
+              ! -path "./extracted/*" \
               -print0
           )
 
-      - name: Check Makefile
+      - name: Locate Makefile
         run: |
-          if [ ! -f Makefile ]; then
-            echo "ERROR: Makefile not found!"
+          MAKEFILE="$(find . -maxdepth 7 -type f \
+            -name Makefile \
+            ! -path "./.git/*" \
+            ! -path "./release/*" \
+            | head -n 1)"
+
+          if [ -z "$MAKEFILE" ]; then
+            echo "ERROR: Makefile not found."
+            echo "The repository must contain a real Makefile."
             exit 1
           fi
 
+          PROJECT_DIR="$(dirname "$MAKEFILE")"
+
+          echo "MAKEFILE=$MAKEFILE"
+          echo "PROJECT_DIR=$PROJECT_DIR"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
       - name: Clean previous build
         run: |
-          if make -q clean >/dev/null 2>&1; then
+          cd "$PROJECT_DIR"
+
+          if grep -qE '^clean:' Makefile; then
             make clean
           else
-            echo "No clean target; removing build directory."
+            echo "No clean target. Removing build directory."
             rm -rf build
           fi
 
       - name: Build ARM64
         run: |
+          cd "$PROJECT_DIR"
           make
 
-      - name: Find kernel ELF
+      - name: Locate compiled ELF
         run: |
           mkdir -p release/ONE-OS
 
-          ELF="$(find . -maxdepth 4 -type f \
-            -name 'oneos.elf' \
-            ! -path './release/*' \
+          ELF="$(find "$PROJECT_DIR" -maxdepth 7 \
+            -type f -name 'oneos.elf' \
             | head -n 1)"
 
           if [ -z "$ELF" ]; then
-            echo "ERROR: oneos.elf was not generated."
+            echo "ERROR: oneos.elf not found."
+            echo "Check the output target in Makefile."
             exit 1
           fi
 
           cp "$ELF" release/ONE-OS/oneos.elf
+
           file release/ONE-OS/oneos.elf
 
-      - name: Create system image
+          if ! file release/ONE-OS/oneos.elf \
+            | grep -q 'ARM aarch64'; then
+            echo "ERROR: Output is not an ARM64 ELF."
+            exit 1
+          fi
+
+      - name: Prepare system root
         run: |
           mkdir -p system-root
 
           cp release/ONE-OS/oneos.elf system-root/
 
-          if [ -d apps ]; then
-            cp -r apps system-root/
+          if [ -d "$PROJECT_DIR/apps" ]; then
+            cp -r "$PROJECT_DIR/apps" system-root/
           fi
 
-          if [ -d docs ]; then
-            cp -r docs system-root/
+          if [ -d "$PROJECT_DIR/docs" ]; then
+            cp -r "$PROJECT_DIR/docs" system-root/
           fi
 
-          if [ -f README.md ]; then
-            cp README.md system-root/
+          if [ -d "$PROJECT_DIR/resources" ]; then
+            cp -r "$PROJECT_DIR/resources" system-root/
           fi
 
+          if [ -f "$PROJECT_DIR/README.md" ]; then
+            cp "$PROJECT_DIR/README.md" system-root/
+          fi
+
+          mkdir -p system-root/etc
+          mkdir -p system-root/home
+          mkdir -p system-root/bin
+          mkdir -p system-root/system
+          mkdir -p system-root/var
+
+          echo "ONE OS v0.6" > system-root/etc/os-release
+          echo "ARM64" >> system-root/etc/os-release
+
+      - name: Create system.img
+        run: |
           truncate -s 64M release/ONE-OS/system.img
 
           mkfs.ext4 -F \
+            -L ONE_OS_SYSTEM \
             -d system-root \
             release/ONE-OS/system.img
 
           file release/ONE-OS/system.img
+          ls -lh release/ONE-OS/system.img
 
-      - name: Add documentation
+      - name: Copy project documentation
         run: |
-          mkdir -p release/ONE-OS/docs
-
-          if [ -d docs ]; then
-            cp -r docs/. release/ONE-OS/docs/
+          if [ -f "$PROJECT_DIR/README.md" ]; then
+            cp "$PROJECT_DIR/README.md" \
+              release/ONE-OS/README.md
           fi
 
-          cp README.md release/ONE-OS/README.md
+          mkdir -p release/ONE-OS/docs
 
-      - name: Create final ZIP
+          if [ -d "$PROJECT_DIR/docs" ]; then
+            cp -r "$PROJECT_DIR/docs/." \
+              release/ONE-OS/docs/
+          fi
+
+      - name: Create ZIP archive
         run: |
           cd release
-          zip -r ONE-OS-v0.6-ARM64.zip ONE-OS
 
-          echo "Release contents:"
-          unzip -l ONE-OS-v0.6-ARM64.zip
+          zip -r ONE-OS-v0.6-FULL.zip ONE-OS
 
-      - name: Upload ARM64 ELF
+          echo "ZIP CONTENTS:"
+          unzip -l ONE-OS-v0.6-FULL.zip
+
+      - name: Verify system image
+        run: |
+          e2fsck -fn release/ONE-OS/system.img || true
+
+      - name: Upload kernel
         uses: actions/upload-artifact@v4
         with:
-          name: ONE-OS-v0.6-ARM64-ELF
+          name: ONE-OS-ARM64-KERNEL
           path: release/ONE-OS/oneos.elf
           if-no-files-found: error
 
-      - name: Upload system.img
+      - name: Upload system image
         uses: actions/upload-artifact@v4
         with:
-          name: ONE-OS-v0.6-SYSTEM-IMG
+          name: ONE-OS-SYSTEM-IMG
           path: release/ONE-OS/system.img
           if-no-files-found: error
 
       - name: Upload complete ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: ONE-OS-v0.6-FULL-ZIP
-          path: release/ONE-OS-v0.6-ARM64.zip
+          name: ONE-OS-FULL-ZIP
+          path: release/ONE-OS-v0.6-FULL.zip
           if-no-files-found: error
           
