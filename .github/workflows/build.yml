@@ -1,0 +1,67 @@
+
+name: ONE OS v0.6 Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld make zip unzip file
+
+      - name: Extract ZIP archives
+        run: |
+          mkdir -p extracted
+          find . -maxdepth 2 -name "*.zip" -print
+
+          for archive in $(find . -maxdepth 2 -name "*.zip"); do
+            unzip -o "$archive" -d extracted
+          done
+
+      - name: Build ARM64
+        run: |
+          make clean
+          make
+
+      - name: Check ELF
+        run: |
+          file build/oneos.elf
+          readelf -h build/oneos.elf
+
+      - name: Prepare release
+        run: |
+          mkdir -p release/ONE-OS
+          cp build/oneos.elf release/ONE-OS/
+          cp README.md release/ONE-OS/
+          cp -r docs release/ONE-OS/
+
+      - name: Create ZIP
+        run: |
+          cd release
+          zip -r ONE-OS-v0.6-ARM64.zip ONE-OS
+
+      - name: Upload ELF
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-OS-v0.6-ELF
+          path: build/oneos.elf
+
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-OS-v0.6-ZIP
+          path: release/ONE-OS-v0.6-ARM64.zip
+          
